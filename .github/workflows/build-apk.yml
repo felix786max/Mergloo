@@ -1,0 +1,129 @@
+name: Build Android APK and Publish Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm install
+          npm run build
+          npx cap sync android
+
+      - name: Generate Mergloo launcher icons
+        run: |
+          python3 -m pip install --quiet pillow && python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          src = "public/assets/mergloo-avatar.jpg"
+          if not os.path.exists(src):
+              raise SystemExit(0)
+
+          img = Image.open(src).convert("RGBA")
+          side = min(img.size)
+          left = (img.width - side) // 2
+          top = (img.height - side) // 2
+          crop = img.crop((left, top, left + side, top + side))
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (icon_sz, fg_sz) in densities.items():
+              out_dir = os.path.join("android/app/src/main/res", folder)
+              if not os.path.isdir(out_dir):
+                  continue
+
+              sq = crop.resize((icon_sz, icon_sz), Image.Resampling.LANCZOS)
+              sq.save(os.path.join(out_dir, "ic_launcher.png"))
+
+              mask = Image.new("L", (icon_sz, icon_sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, icon_sz - 1, icon_sz - 1), fill=255)
+              rnd = Image.new("RGBA", (icon_sz, icon_sz), (0, 0, 0, 0))
+              rnd.paste(sq, (0, 0), mask)
+              rnd.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+              inner = int(fg_sz * 0.66)
+              fg_mask = Image.new("L", (inner, inner), 0)
+              ImageDraw.Draw(fg_mask).ellipse((0, 0, inner - 1, inner - 1), fill=255)
+              fg_crop = crop.resize((inner, inner), Image.Resampling.LANCZOS)
+              offset = (fg_sz - inner) // 2
+              fg.paste(fg_crop, (offset, offset), fg_mask)
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+          PY
+        continue-on-error: true
+
+      - name: Build and sign Release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
+
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+          SIGNED_APK="../Mergloo-v1.0.${{ github.run_number }}.apk"
+
+          keytool -genkeypair -v \
+            -keystore mergloo-release.jks \
+            -alias mergloo \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass mergloo123 \
+            -keypass mergloo123 \
+            -dname "CN=Mergloo, OU=Mobile, O=Mergloo, L=World, ST=Cloud, C=US"
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks mergloo-release.jks \
+            --ks-pass pass:mergloo123 \
+            --key-pass pass:mergloo123 \
+            --ks-key-alias mergloo \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS/apksigner" verify "$SIGNED_APK"
+          ls -lh "$SIGNED_APK"
+
+      - name: Publish GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          APK_FILE="Mergloo-${TAG}.apk"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "Mergloo ${TAG}" \
+            --notes "Android APK build of Mergloo (${TAG}). Download and install ${APK_FILE} on Android 6.0+."
