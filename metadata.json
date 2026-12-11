@@ -1,0 +1,6 @@
+{
+  "name": "Mergloo",
+  "description": "Mergloo: Merge Your Little World — a cozy hexagon tile-merge puzzle with fluffy friends, 100 levels, daily challenges, and AI hints.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
