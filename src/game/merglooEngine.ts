@@ -1187,6 +1187,10 @@ export function initMergloo(): () => void {
         goal: S.goal,
       }),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error('offline mode');
+    }
     const data = (await res.json().catch(() => ({}))) as {
       chain?: Coord[];
       tip?: string;
